@@ -1,0 +1,107 @@
+name: Initialize portfolio source from Netlify
+
+on:
+  push:
+    paths:
+      - ".github/workflows/initialize-portfolio.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  initialize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download the current published portfolio
+        env:
+          SITE_URL: https://resilient-starlight-85a314.netlify.app/
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from urllib.request import Request, urlopen
+          from urllib.parse import urljoin, urlparse
+          from pathlib import Path
+
+          base = "https://resilient-starlight-85a314.netlify.app/"
+          headers = {"User-Agent": "Portfolio-Repository-Initializer/1.0"}
+
+          def get(url):
+              req = Request(url, headers=headers)
+              with urlopen(req, timeout=45) as response:
+                  return response.read(), response.headers.get("Content-Type", "")
+
+          class PDFLinks(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.links = []
+                  self.in_anchor = False
+                  self.anchor_text = ""
+                  self.anchor_href = None
+                  self.anchor_download = False
+              def handle_starttag(self, tag, attrs):
+                  if tag == "a":
+                      a = dict(attrs)
+                      self.in_anchor = True
+                      self.anchor_href = a.get("href")
+                      self.anchor_download = "download" in a
+                      self.anchor_text = ""
+              def handle_data(self, data):
+                  if self.in_anchor:
+                      self.anchor_text += data
+              def handle_endtag(self, tag):
+                  if tag == "a" and self.in_anchor:
+                      if self.anchor_href and (self.anchor_download or ".pdf" in self.anchor_href.lower() or "pdf" in self.anchor_text.lower()):
+                          self.links.append(self.anchor_href)
+                      self.in_anchor = False
+
+          page, content_type = get(base)
+          if b"<html" not in page[:2000].lower() and b"<!doctype html" not in page[:500].lower():
+              raise SystemExit("The Netlify URL did not return an HTML portfolio page.")
+          Path("index.html").write_bytes(page)
+
+          parser = PDFLinks()
+          parser.feed(page.decode("utf-8", "replace"))
+          candidates = parser.links + ["Lucas_Castro_Flores_Portfolio.pdf"]
+          pdf_data = None
+          pdf_url = None
+          for candidate in candidates:
+              candidate_url = urljoin(base, candidate)
+              try:
+                  data, _ = get(candidate_url)
+                  if data.startswith(b"%PDF-"):
+                      pdf_data, pdf_url = data, candidate_url
+                      break
+              except Exception:
+                  pass
+          if pdf_data is None:
+              raise SystemExit("Could not locate and download the portfolio PDF from the live site.")
+          Path("Lucas_Castro_Flores_Portfolio.pdf").write_bytes(pdf_data)
+
+          print(f"Saved index.html ({len(page):,} bytes)")
+          print(f"Saved Lucas_Castro_Flores_Portfolio.pdf ({len(pdf_data):,} bytes)")
+          print(f"PDF source: {pdf_url}")
+          PY
+
+      - name: Add Netlify download headers
+        run: |
+          cat > _headers <<'EOF'
+          /Lucas_Castro_Flores_Portfolio.pdf
+            Content-Type: application/pdf
+            Content-Disposition: attachment; filename="Lucas_Castro_Flores_Portfolio.pdf"
+          EOF
+
+      - name: Commit the portfolio files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html Lucas_Castro_Flores_Portfolio.pdf _headers
+          if git diff --cached --quiet; then
+            echo "Portfolio files are already up to date."
+          else
+            git commit -m "Add published portfolio website and PDF"
+            git push
+          fi
